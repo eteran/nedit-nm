@@ -65,8 +65,9 @@ private:
 
 private:
 	Tokenizer tokenizer_;
-	size_t index_     = 0;
-	bool in_function_ = false;
+	size_t index_      = 0;
+	size_t loop_depth_ = 0;
+	bool in_function_  = false;
 };
 
 #endif

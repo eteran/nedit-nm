@@ -1,0 +1,20 @@
+define value {
+	return 1
+}
+
+result = value()
+
+for (key in items) {
+	if (key)
+		continue
+	break
+}
+
+for (keys[0] in items)
+	result = keys[0]
+
+nested[1][2] = result
+nested_value = nested[1][2]
+nested[1][2] += 1
+nested[1][2]++
+delete nested[1][2]

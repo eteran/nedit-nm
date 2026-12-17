@@ -44,4 +44,52 @@ if(BUILD_TESTING)
 	set_tests_properties(macro-bitwise-codegen PROPERTIES
 		PASS_REGULAR_EXPRESSION "BIT_AND;BIT_OR;ARRAY_BIT_AND_ASSIGN;ARRAY_BIT_OR_ASSIGN"
 	)
+
+	add_test(
+		NAME macro-array-increment-codegen
+		COMMAND nedit-nm ${CMAKE_CURRENT_SOURCE_DIR}/tests/bitwise_operators.nm
+	)
+	set_tests_properties(macro-array-increment-codegen PROPERTIES
+		PASS_REGULAR_EXPRESSION "ARRAY_POSTINCR"
+	)
+
+	add_test(
+		NAME macro-array-decrement-codegen
+		COMMAND nedit-nm ${CMAKE_CURRENT_SOURCE_DIR}/tests/bitwise_operators.nm
+	)
+	set_tests_properties(macro-array-decrement-codegen PROPERTIES
+		PASS_REGULAR_EXPRESSION "ARRAY_PREDECR"
+	)
+
+	add_test(
+		NAME macro-function-codegen
+		COMMAND nedit-nm ${CMAKE_CURRENT_SOURCE_DIR}/tests/functions_foreach.nm
+	)
+	set_tests_properties(macro-function-codegen PROPERTIES
+		PASS_REGULAR_EXPRESSION "FUNCTION value"
+	)
+
+	add_test(
+		NAME macro-foreach-codegen
+		COMMAND nedit-nm ${CMAKE_CURRENT_SOURCE_DIR}/tests/functions_foreach.nm
+	)
+	set_tests_properties(macro-foreach-codegen PROPERTIES
+		PASS_REGULAR_EXPRESSION "ITER_DONE"
+	)
+
+	add_test(
+		NAME macro-foreach-array-target-codegen
+		COMMAND nedit-nm ${CMAKE_CURRENT_SOURCE_DIR}/tests/functions_foreach.nm
+	)
+	set_tests_properties(macro-foreach-array-target-codegen PROPERTIES
+		PASS_REGULAR_EXPRESSION "ARRAY_ASSIGN"
+	)
+
+	add_test(
+		NAME macro-nested-array-codegen
+		COMMAND nedit-nm ${CMAKE_CURRENT_SOURCE_DIR}/tests/functions_foreach.nm
+	)
+	set_tests_properties(macro-nested-array-codegen PROPERTIES
+		PASS_REGULAR_EXPRESSION "ARRAY_REF"
+	)
 endif()

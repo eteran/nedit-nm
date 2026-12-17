@@ -108,6 +108,153 @@ void test_decimal_integer_literals() {
 	}
 }
 
+template <typename Exception>
+void require_statement_error(const std::string &source, const char *message) {
+	SourceFile file(source);
+	Parser parser(file.filename());
+	require_throws<Exception>(
+			[&] { (void)parser.parseStatement(); },
+			message);
+}
+
+void test_required_expression_operands() {
+	for (const std::string &source : {"x =\n", "x +\n", "x &&\n", "x = !\n", "x = ()\n", "f(x,)\n"}) {
+		require_statement_error<MissingExpression>(
+				source,
+				"incomplete expression should report a missing operand");
+	}
+}
+
+void test_required_conditions_and_bodies() {
+	require_statement_error<MissingExpression>(
+			"if ()\nx = 1\n",
+			"if condition is required");
+	require_statement_error<MissingExpression>(
+			"while ()\nx = 1\n",
+			"while condition is required");
+
+	for (const std::string &source : {"if (1)\n", "while (1)\n", "for (;;)\n", "if (1)\nx = 1\nelse\n"}) {
+		require_statement_error<MissingStatement>(
+				source,
+				"control-flow body is required");
+	}
+}
+
+void test_return_and_delete_require_newline() {
+	require_statement_error<MissingNewline>(
+			"define f {\nreturn 1}",
+			"return statement should require a newline");
+	require_statement_error<MissingNewline>(
+			"delete a[1]",
+			"delete statement should require a newline");
+
+	{
+		SourceFile file("define f {\nreturn 1\n}\n");
+		Parser parser(file.filename());
+		auto function = parser.parseFunctionStatement();
+		require(!function->statements.empty(), "function should contain its return statement");
+		require(dynamic_cast<ReturnStatement *>(function->statements.back().get()) != nullptr,
+				"newline-terminated return in a function should parse");
+	}
+
+	{
+		SourceFile file("delete a[1][2]\n");
+		Parser parser(file.filename());
+		auto statement = parser.parseStatement();
+		require(dynamic_cast<DeleteStatement *>(statement.get()) != nullptr,
+				"newline-terminated delete on a nested array should parse");
+	}
+}
+
+void test_assignable_targets() {
+	for (const std::string &source : {
+				 "x = 1\n",
+				 "x += 1\n",
+				 "x = a++\n",
+				 "++x\n",
+				 "x--\n",
+				 "a[1, 2] = 3\n",
+				 "++a[1, 2]\n",
+				 "x = nested[1][2]\n",
+				 "nested[1][2] = 3\n",
+				 "nested[1][2] += 3\n",
+				 "nested[1][2]++\n",
+		 }) {
+		SourceFile file(source);
+		Parser parser(file.filename());
+		require(parser.parseStatement() != nullptr, "valid lvalue should parse");
+	}
+
+	for (const std::string &source : {
+				 "x = (1 = 2)\n",
+				 "x = (a + b) += 1\n",
+				 "x = ++1\n",
+				 "x = (a++) = 1\n",
+				 "x = ++f()\n",
+				 "x = a[]++\n",
+				 "x = a[][1] = 1\n",
+		 }) {
+		require_statement_error<InvalidLValue>(
+				source,
+				"non-assignable expression should report an invalid lvalue");
+	}
+}
+
+void test_contextual_statements() {
+	require_statement_error<BreakOutsideLoop>(
+			"break\n",
+			"break outside a loop should fail");
+	require_statement_error<ContinueOutsideLoop>(
+			"continue\n",
+			"continue outside a loop should fail");
+	require_statement_error<ReturnOutsideFunction>(
+			"return 1\n",
+			"return outside a function should fail");
+
+	for (const std::string &source : {
+				 "while (1)\nbreak\n",
+				 "for (;;)\ncontinue\n",
+				 "for (key in array)\nbreak\n",
+				 "define f {\nwhile (1)\ncontinue\nreturn 1\n}\n",
+		 }) {
+		SourceFile file(source);
+		Parser parser(file.filename());
+		require(parser.parseStatement() != nullptr, "statement in a valid context should parse");
+	}
+
+	require_statement_error<BreakOutsideLoop>(
+			"while (1)\ndefine f {\nbreak\n}\n",
+			"function body should not inherit an enclosing loop context");
+
+	for (const std::string &source : {
+				 "for (1 in array)\nbreak\n",
+				 "for (key + 1 in array)\nbreak\n",
+		 }) {
+		require_statement_error<InvalidLValue>(
+				source,
+				"for-in iterator should be an assignable target");
+	}
+
+	{
+		SourceFile file("for (keys[0] in array)\nbreak\n");
+		Parser parser(file.filename());
+		require(parser.parseStatement() != nullptr, "array-element iterator should parse");
+	}
+}
+
+void test_crlf_line_continuations() {
+	auto continued = parse_expression("x = 1 \\\r\n + 2");
+	const auto &assignment = as<BinaryExpression>(continued.get());
+	require(assignment.op == Token::Assign, "expected assignment after CRLF continuation");
+	require(as<BinaryExpression>(assignment.rhs.get()).op == Token::Add,
+			"continued CRLF expression should preserve its operator");
+
+	require(parse_string_literal("\"a\\\nb\"") == "ab",
+			"LF string continuation should omit the line ending");
+	require(parse_string_literal("\"a\\\r\nb\"") == "ab",
+			"CRLF string continuation should omit the line ending");
+}
+
 void test_unterminated_string_reports_error() {
 	SourceFile file("x = \"unterminated");
 	require_throws<TokenizationError>(
@@ -203,10 +350,10 @@ void test_compound_assignment_tokens_and_precedence() {
 	const auto &or_assign = as<BinaryExpression>(and_assign.rhs.get());
 	require(or_assign.op == Token::BinaryOrAssign, "compound assignment should associate right-to-left");
 
-	auto low_precedence = parse_expression("a | b &= c");
+	auto low_precedence = parse_expression("a &= b | c");
 	const auto &outer = as<BinaryExpression>(low_precedence.get());
 	require(outer.op == Token::BinaryAndAssign, "compound assignment should bind below bitwise OR");
-	require(as<BinaryExpression>(outer.lhs.get()).op == Token::BinaryOr,
+	require(as<BinaryExpression>(outer.rhs.get()).op == Token::BinaryOr,
 			"bitwise OR should be grouped before compound assignment");
 }
 
@@ -224,6 +371,12 @@ int main() {
 	try {
 		test_empty_comment();
 		test_decimal_integer_literals();
+		test_required_expression_operands();
+		test_required_conditions_and_bodies();
+		test_return_and_delete_require_newline();
+		test_assignable_targets();
+		test_contextual_statements();
+		test_crlf_line_continuations();
 		test_unterminated_string_reports_error();
 		test_unterminated_block_reports_error();
 		test_escape_limits_and_nul_rejection();

@@ -60,7 +60,7 @@ Tokenizer::Tokenizer(const std::string &filename) {
 
 		// NOTE(eteran): these should be ordered by length so that shorter tokens
 		// don't get prioritized over longer ones
-		if (reader.match("\\\n")) {
+		if (reader.match("\\\r\n") || reader.match("\\\n")) {
 			continue;
 		} else if (reader.match("++")) {
 			tokens_.emplace_back(Token::Increment, "++", reader.index());
@@ -212,10 +212,12 @@ Tokenizer::Tokenizer(const std::string &filename) {
 
 					if (ch == '\\') {
 
+						if (reader.match("\r\n") || reader.match("\n")) {
+							continue;
+						}
+
 						ch = reader.read();
 						switch (ch) {
-						case '\n':
-							continue; // NOTE(eteran): support escaping a literal newline in the middle of a string
 						case '\'':
 							ch = '\'';
 							break;

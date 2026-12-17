@@ -81,6 +81,30 @@ public:
 	}
 };
 
+class MissingExpression : public SyntaxError {
+public:
+	explicit MissingExpression(const Token &token)
+		: SyntaxError(token) {
+	}
+
+public:
+	const char *what() const noexcept override {
+		return "MissingExpression";
+	}
+};
+
+class MissingStatement : public SyntaxError {
+public:
+	explicit MissingStatement(const Token &token)
+		: SyntaxError(token) {
+	}
+
+public:
+	const char *what() const noexcept override {
+		return "MissingStatement";
+	}
+};
+
 class MissingClosingBracket : public SyntaxError {
 public:
 	explicit MissingClosingBracket(const Token &token)
@@ -270,6 +294,54 @@ public:
 public:
 	const char *what() const noexcept override {
 		return "InvalidDelete";
+	}
+};
+
+class InvalidLValue : public SyntaxError {
+public:
+	explicit InvalidLValue(const Token &token)
+		: SyntaxError(token) {
+	}
+
+public:
+	const char *what() const noexcept override {
+		return "InvalidLValue";
+	}
+};
+
+class BreakOutsideLoop : public SyntaxError {
+public:
+	explicit BreakOutsideLoop(const Token &token)
+		: SyntaxError(token) {
+	}
+
+public:
+	const char *what() const noexcept override {
+		return "BreakOutsideLoop";
+	}
+};
+
+class ContinueOutsideLoop : public SyntaxError {
+public:
+	explicit ContinueOutsideLoop(const Token &token)
+		: SyntaxError(token) {
+	}
+
+public:
+	const char *what() const noexcept override {
+		return "ContinueOutsideLoop";
+	}
+};
+
+class ReturnOutsideFunction : public SyntaxError {
+public:
+	explicit ReturnOutsideFunction(const Token &token)
+		: SyntaxError(token) {
+	}
+
+public:
+	const char *what() const noexcept override {
+		return "ReturnOutsideFunction";
 	}
 };
 

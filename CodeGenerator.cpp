@@ -20,6 +20,12 @@ struct BranchNode {
 	int64_t target = LONG_LONG_MAX; // default to blatantly invalid
 };
 
+struct IteratorBranchNode {
+	int64_t location;
+	std::string instr;
+	int64_t target = LONG_LONG_MAX;
+};
+
 struct AssignNode {
 	int64_t location;
 	std::string instr;
@@ -58,7 +64,7 @@ struct CallNode {
 	size_t args;
 };
 
-using node_type = std::variant<Node, BranchNode, AssignNode, PushSymbolNode, PushStringNode, PushArraySymbolNode, ArrayOpNode, CallNode>;
+using node_type = std::variant<Node, BranchNode, IteratorBranchNode, AssignNode, PushSymbolNode, PushStringNode, PushArraySymbolNode, ArrayOpNode, CallNode>;
 
 struct Visitor {
 	void operator()(const Node &node) const {
@@ -66,6 +72,10 @@ struct Visitor {
 	}
 
 	void operator()(const BranchNode &node) const {
+		printf("%-16ld %s to=(%+ld)\n", node.location, node.instr.c_str(), node.target);
+	}
+
+	void operator()(const IteratorBranchNode &node) const {
 		printf("%-16ld %s to=(%+ld)\n", node.location, node.instr.c_str(), node.target);
 	}
 
@@ -124,7 +134,6 @@ private:
 };
 
 struct LoopContext {
-	const LoopStatement *loop;
 	std::vector<BranchNode *> continues;
 	std::vector<BranchNode *> breaks;
 };
@@ -141,6 +150,7 @@ void generate_ir(const Expression *expression);
 void generate_ir(const Statement *statement);
 void generate_ir(const ExpressionStatement *statement);
 void generate_ir(const std::vector<std::unique_ptr<Statement>> &statements);
+void generate_array_reference(const std::unique_ptr<Expression> &array, const char *suffix);
 void generate_compound_assignment(const BinaryExpression *expression);
 
 /**
@@ -200,6 +210,14 @@ void generate_ir(const ExpressionStatement *statement) {
 	generate_ir(statement->expression);
 }
 
+void generate_array_reference(const std::unique_ptr<Expression> &array, const char *suffix) {
+	if (auto atom_expression = dynamic_cast<const AtomExpression *>(array.get())) {
+		emit_node<PushArraySymbolNode>("PUSH_ARRAY_SYM", atom_expression->value, suffix);
+	} else {
+		generate_ir(array);
+	}
+}
+
 void generate_compound_assignment(const BinaryExpression *expression) {
 	const char *operation;
 	const char *array_operation;
@@ -238,7 +256,7 @@ void generate_compound_assignment(const BinaryExpression *expression) {
 	}
 
 	if (auto array_index = dynamic_cast<const ArrayIndexExpression *>(expression->lhs.get())) {
-		emit_node<PushArraySymbolNode>("PUSH_ARRAY_SYM", to_string(array_index->array), "createAndRef");
+		generate_array_reference(array_index->array, "createAndRef");
 
 		for (const std::unique_ptr<Expression> &index_expr : array_index->index) {
 			generate_ir(index_expr);
@@ -267,7 +285,7 @@ void generate_ir(const Expression *statement) {
 		case Token::Assign:
 			if (auto array_index = dynamic_cast<const ArrayIndexExpression *>(binary_expression->lhs.get())) {
 
-				emit_node<PushArraySymbolNode>("PUSH_ARRAY_SYM", to_string(array_index->array), "createAndRef");
+				generate_array_reference(array_index->array, "createAndRef");
 
 				for (const std::unique_ptr<Expression> &index_expr : array_index->index) {
 					generate_ir(index_expr);
@@ -439,29 +457,31 @@ void generate_ir(const Expression *statement) {
 			emit_node<Node>("NEGATE");
 			break;
 		case Token::Increment:
-			generate_ir(unary_expression->operand);
-			if (unary_expression->prefix) {
-				c_emit_node<Node>(in_binary_expression, "DUP");
-				emit_node<Node>("INCR");
-			} else {
-				emit_node<Node>("INCR");
-				c_emit_node<Node>(in_binary_expression, "DUP");
-			}
-
-			// TODO(eteran): support arr[x]++ and ++arr[x]
-			emit_node<AssignNode>("ASSIGN", to_string(unary_expression->operand));
-			break;
 		case Token::Decrement:
-			generate_ir(unary_expression->operand);
-			if (unary_expression->prefix) {
-				c_emit_node<Node>(in_binary_expression, "DUP");
-				emit_node<Node>("DECR");
+			if (auto array_index = dynamic_cast<const ArrayIndexExpression *>(unary_expression->operand.get())) {
+				generate_array_reference(array_index->array, "createAndRef");
+				for (const std::unique_ptr<Expression> &index_expr : array_index->index) {
+					generate_ir(index_expr);
+				}
+				const char *operation;
+				if (unary_expression->op == Token::Increment) {
+					operation = unary_expression->prefix ? "ARRAY_PREINCR" : "ARRAY_POSTINCR";
+				} else {
+					operation = unary_expression->prefix ? "ARRAY_PREDECR" : "ARRAY_POSTDECR";
+				}
+				emit_node<ArrayOpNode>(operation, array_index->index.size());
 			} else {
-				emit_node<Node>("DECR");
-				c_emit_node<Node>(in_binary_expression, "DUP");
+				generate_ir(unary_expression->operand);
+				if (unary_expression->prefix) {
+					c_emit_node<Node>(in_binary_expression, "DUP");
+					emit_node<Node>(unary_expression->op == Token::Increment ? "INCR" : "DECR");
+				} else {
+					emit_node<Node>(unary_expression->op == Token::Increment ? "INCR" : "DECR");
+					c_emit_node<Node>(in_binary_expression, "DUP");
+				}
+
+				emit_node<AssignNode>("ASSIGN", to_string(unary_expression->operand));
 			}
-			// TODO(eteran): support arr[x]-- and --arr[x]
-			emit_node<AssignNode>("ASSIGN", to_string(unary_expression->operand));
 			break;
 		default:
 			printf("UNARY EXPRESSION - UNHANDLED [%d]\n", unary_expression->op);
@@ -520,12 +540,12 @@ void generate_ir(const Statement *statement) {
 		emit_node<ArrayOpNode>("ARRAY_DELETE", delete_statement->index.size());
 
 	} else if (auto function_statement = dynamic_cast<const FunctionStatement *>(statement)) {
-		(void)function_statement;
-		printf("FUNCTION - UNHANDLED\n");
-		// NOTE(eteran): NEdit handles functions wierd, they are plucked out and treated like independently compiled programs...
-#if 1
-		abort();
-#endif
+		BranchNode *skip_function = emit_node<BranchNode>("BRANCH");
+		emit_node<Node>("FUNCTION " + function_statement->name);
+		generate_ir(function_statement->statements);
+		emit_node<Node>("RETURN_NO_VAL");
+		emit_node<Node>("END_FUNCTION");
+		skip_function->target = current_location() - skip_function->location;
 	} else if (auto block_statement = dynamic_cast<const BlockStatement *>(statement)) {
 		generate_ir(block_statement->statements);
 
@@ -550,7 +570,7 @@ void generate_ir(const Statement *statement) {
 
 		BranchNode *cond_br;
 
-		loopStack.push({loop_statement, {}, {}});
+		loopStack.push({{}, {}});
 
 		for (auto &&init_expr : loop_statement->init) {
 			generate_ir(init_expr);
@@ -593,9 +613,46 @@ void generate_ir(const Statement *statement) {
 
 		loopStack.pop();
 	} else if (auto foreach_statement = dynamic_cast<const ForEachStatement *>(statement)) {
-		(void)foreach_statement;
-		printf("FOREACH - UNHANDLED\n");
-		abort();
+		if (auto container = dynamic_cast<const AtomExpression *>(foreach_statement->container.get())) {
+			emit_node<PushArraySymbolNode>("PUSH_ARRAY_SYM", container->value, "refOnly");
+		} else {
+			generate_ir(foreach_statement->container);
+		}
+		emit_node<Node>("ITER_INIT");
+
+		auto loop_start = current_location();
+		IteratorBranchNode *done = emit_node<IteratorBranchNode>("ITER_DONE");
+
+		loopStack.push({{}, {}});
+		if (auto array_index = dynamic_cast<const ArrayIndexExpression *>(foreach_statement->iterator.get())) {
+			generate_array_reference(array_index->array, "createAndRef");
+			for (const std::unique_ptr<Expression> &index_expr : array_index->index) {
+				generate_ir(index_expr);
+			}
+			emit_node<Node>("ITER_NEXT");
+			emit_node<ArrayOpNode>("ARRAY_ASSIGN", array_index->index.size());
+		} else {
+			emit_node<Node>("ITER_NEXT");
+			emit_node<AssignNode>("ASSIGN", to_string(foreach_statement->iterator));
+		}
+
+		generate_ir(foreach_statement->body);
+
+		BranchNode *back = emit_node<BranchNode>("BRANCH");
+		back->target = loop_start - back->location;
+
+		auto loop_exit = current_location();
+		done->target = loop_exit - done->location;
+
+		std::vector<BranchNode *> continues = loopStack.top().continues;
+		std::vector<BranchNode *> breaks = loopStack.top().breaks;
+		for (BranchNode *break_br : breaks) {
+			break_br->target = loop_exit - break_br->location;
+		}
+		for (BranchNode *cont_br : continues) {
+			cont_br->target = loop_start - cont_br->location;
+		}
+		loopStack.pop();
 	} else if (auto break_statement = dynamic_cast<const BreakStatement *>(statement)) {
 
 		(void)break_statement;

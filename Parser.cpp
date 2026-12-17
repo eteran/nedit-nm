@@ -6,6 +6,82 @@
 #include "Tokenizer.h"
 #include <memory>
 
+namespace {
+
+void requireExpression(const std::unique_ptr<Expression> &expression, const Token &token) {
+	if (!expression) {
+		throw MissingExpression(token);
+	}
+}
+
+void requireStatement(const std::unique_ptr<Statement> &statement, const Token &token) {
+	if (!statement) {
+		throw MissingStatement(token);
+	}
+}
+
+bool isArrayValue(const Expression *expression) {
+	if (const auto *atom = dynamic_cast<const AtomExpression *>(expression)) {
+		return atom->type == Token::Identifier || atom->type == Token::ArrayIdentifier;
+	}
+
+	if (const auto *index = dynamic_cast<const ArrayIndexExpression *>(expression)) {
+		return !index->index.empty() && isArrayValue(index->array.get());
+	}
+
+	return false;
+}
+
+bool isAssignable(const Expression *expression) {
+	if (const auto *atom = dynamic_cast<const AtomExpression *>(expression)) {
+		return atom->type == Token::Identifier;
+	}
+
+	if (const auto *index = dynamic_cast<const ArrayIndexExpression *>(expression)) {
+		return !index->index.empty() && isArrayValue(index->array.get());
+	}
+
+	return false;
+}
+
+class LoopScope {
+public:
+	explicit LoopScope(size_t &loop_depth)
+		: loop_depth_(loop_depth) {
+		++loop_depth_;
+	}
+
+	~LoopScope() {
+		--loop_depth_;
+	}
+
+private:
+	size_t &loop_depth_;
+};
+
+class FunctionScope {
+public:
+	FunctionScope(bool &in_function, size_t &loop_depth)
+		: in_function_(in_function)
+		, loop_depth_(loop_depth)
+		, previous_loop_depth_(loop_depth) {
+		in_function_ = true;
+		loop_depth_ = 0;
+	}
+
+	~FunctionScope() {
+		in_function_ = false;
+		loop_depth_ = previous_loop_depth_;
+	}
+
+private:
+	bool &in_function_;
+	size_t &loop_depth_;
+	size_t previous_loop_depth_;
+};
+
+}
+
 /**
  * @brief Parser::Parser
  */
@@ -65,7 +141,12 @@ std::unique_ptr<Statement> Parser::parseForStatement() {
 			readToken();
 		}
 
-		auto body = parseStatement();
+		std::unique_ptr<Statement> body;
+		{
+			LoopScope loop_scope(loop_depth_);
+			body = parseStatement();
+		}
+		requireStatement(body, peekToken());
 
 		auto loop  = std::make_unique<LoopStatement>();
 		loop->body = std::move(body);
@@ -81,6 +162,10 @@ std::unique_ptr<Statement> Parser::parseForStatement() {
 		auto &init = init_exprs[0];
 		if (BinaryExpression *expr = dynamic_cast<BinaryExpression *>(init.get())) {
 			if (expr->op == Token::In) {
+				if (!isAssignable(expr->lhs.get())) {
+					throw InvalidLValue(peekToken());
+				}
+
 				auto container = std::move(expr->rhs);
 				auto iterator  = std::move(expr->lhs);
 
@@ -90,7 +175,12 @@ std::unique_ptr<Statement> Parser::parseForStatement() {
 				while (peekToken().type == Token::Newline) {
 					readToken();
 				}
-				auto body = parseStatement();
+				std::unique_ptr<Statement> body;
+				{
+					LoopScope loop_scope(loop_depth_);
+					body = parseStatement();
+				}
+				requireStatement(body, peekToken());
 
 				auto loop       = std::make_unique<ForEachStatement>();
 				loop->iterator  = std::move(iterator);
@@ -115,6 +205,7 @@ std::unique_ptr<CondStatement> Parser::parseIfStatement() {
 	consumeRequired<MissingOpenParen>(Token::LeftParen);
 
 	auto condition = parseExpression();
+	requireExpression(condition, peekToken());
 
 	consumeRequired<MissingClosingParen>(Token::RightParen);
 
@@ -124,6 +215,7 @@ std::unique_ptr<CondStatement> Parser::parseIfStatement() {
 	}
 
 	auto body = parseStatement();
+	requireStatement(body, peekToken());
 
 	auto cond  = std::make_unique<CondStatement>();
 	cond->body = std::move(body);
@@ -143,6 +235,7 @@ std::unique_ptr<CondStatement> Parser::parseIfStatement() {
 		}
 
 		cond->else_ = parseStatement();
+		requireStatement(cond->else_, peekToken());
 	}
 
 	return cond;
@@ -153,6 +246,10 @@ std::unique_ptr<CondStatement> Parser::parseIfStatement() {
  * @return
  */
 std::unique_ptr<BreakStatement> Parser::parseBreakStatement() {
+
+	if (loop_depth_ == 0) {
+		throw BreakOutsideLoop(peekToken());
+	}
 
 	consumeRequired<SyntaxError>(Token::Break);
 	consumeRequired<MissingNewline>(Token::Newline);
@@ -165,6 +262,10 @@ std::unique_ptr<BreakStatement> Parser::parseBreakStatement() {
  * @return
  */
 std::unique_ptr<ContinueStatement> Parser::parseContinueStatement() {
+
+	if (loop_depth_ == 0) {
+		throw ContinueOutsideLoop(peekToken());
+	}
 
 	consumeRequired<SyntaxError>(Token::Continue);
 	consumeRequired<MissingNewline>(Token::Newline);
@@ -187,6 +288,7 @@ std::unique_ptr<DeleteStatement> Parser::parseDeleteStatement() {
 		stmt->expression = std::move(indexExpression->array);
 		stmt->index      = std::move(indexExpression->index);
 
+		consumeRequired<MissingNewline>(Token::Newline);
 		return stmt;
 	}
 
@@ -199,12 +301,17 @@ std::unique_ptr<DeleteStatement> Parser::parseDeleteStatement() {
  */
 std::unique_ptr<ReturnStatement> Parser::parseReturnStatement() {
 
+	if (!in_function_) {
+		throw ReturnOutsideFunction(peekToken());
+	}
+
 	consumeRequired<SyntaxError>(Token::Return);
 
 	auto expr       = parseExpression();
 	auto ret        = std::make_unique<ReturnStatement>();
 	ret->expression = std::move(expr);
 
+	consumeRequired<MissingNewline>(Token::Newline);
 	return ret;
 }
 
@@ -258,6 +365,7 @@ std::unique_ptr<LoopStatement> Parser::parseWhileStatement() {
 	consumeRequired<MissingOpenParen>(Token::LeftParen);
 
 	auto condition = parseExpression();
+	requireExpression(condition, peekToken());
 
 	consumeRequired<MissingClosingParen>(Token::RightParen);
 
@@ -266,7 +374,12 @@ std::unique_ptr<LoopStatement> Parser::parseWhileStatement() {
 		readToken();
 	}
 
-	auto body = parseStatement();
+	std::unique_ptr<Statement> body;
+	{
+		LoopScope loop_scope(loop_depth_);
+		body = parseStatement();
+	}
+	requireStatement(body, peekToken());
 
 	auto loop  = std::make_unique<LoopStatement>();
 	loop->body = std::move(body);
@@ -309,7 +422,7 @@ std::unique_ptr<FunctionStatement> Parser::parseFunctionStatement() {
 		throw FunctionDefinedWithinFunction(peekToken());
 	}
 
-	in_function_ = true;
+	FunctionScope function_scope(in_function_, loop_depth_);
 
 	Token name = readToken();
 	if (name.type != Token::Identifier) {
@@ -326,8 +439,6 @@ std::unique_ptr<FunctionStatement> Parser::parseFunctionStatement() {
 
 	function->name       = name.value;
 	function->statements = std::move(body->statements);
-
-	in_function_ = false;
 
 	return function;
 }
@@ -406,6 +517,10 @@ void Parser::parseExpression0(std::unique_ptr<Expression> &exp) {
 	Token op = peekToken();
 
 	if (op.type == Token::Assign || op.type == Token::AddAssign || op.type == Token::SubAssign || op.type == Token::MulAssign || op.type == Token::DivAssign || op.type == Token::ModAssign || op.type == Token::BinaryAndAssign || op.type == Token::BinaryOrAssign) {
+		requireExpression(exp, op);
+		if (!isAssignable(exp.get())) {
+			throw InvalidLValue(op);
+		}
 
 		op = readToken();
 
@@ -416,6 +531,7 @@ void Parser::parseExpression0(std::unique_ptr<Expression> &exp) {
 
 		// parse the RHS expression
 		parseExpression0(bin->rhs);
+		requireExpression(bin->rhs, peekToken());
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -439,6 +555,8 @@ void Parser::parseExpression1(std::unique_ptr<Expression> &exp) {
 
 	Token op = peekToken();
 	while (op.type == Token::LeftParen || op.type == Token::Identifier || op.type == Token::Integer || op.type == Token::String) {
+		requireExpression(exp, op);
+
 		// NOTE(eteran): NOT a readToken() like the rest, since there is no actual operator in the code!
 		// op = readToken();
 
@@ -449,6 +567,7 @@ void Parser::parseExpression1(std::unique_ptr<Expression> &exp) {
 
 		// Parse one tighter-precedence operand; the loop makes concatenation left-associative.
 		parseExpression2(bin->rhs);
+		requireExpression(bin->rhs, peekToken());
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -467,6 +586,7 @@ void Parser::parseExpression2(std::unique_ptr<Expression> &exp) {
 	Token op = peekToken();
 
 	while (op.type == Token::LogicalOr) {
+		requireExpression(exp, op);
 
 		op = readToken();
 
@@ -477,6 +597,7 @@ void Parser::parseExpression2(std::unique_ptr<Expression> &exp) {
 
 		// parse the RHS expression
 		parseExpression3(bin->rhs);
+		requireExpression(bin->rhs, peekToken());
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -495,6 +616,7 @@ void Parser::parseExpression3(std::unique_ptr<Expression> &exp) {
 	Token op = peekToken();
 
 	while (op.type == Token::LogicalAnd) {
+		requireExpression(exp, op);
 
 		op = readToken();
 
@@ -505,6 +627,7 @@ void Parser::parseExpression3(std::unique_ptr<Expression> &exp) {
 
 		// parse the RHS expression
 		parseExpression4(bin->rhs);
+		requireExpression(bin->rhs, peekToken());
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -523,6 +646,7 @@ void Parser::parseExpression4(std::unique_ptr<Expression> &exp) {
 	Token op = peekToken();
 
 	while (op.type == Token::BinaryOr) {
+		requireExpression(exp, op);
 
 		op = readToken();
 
@@ -533,6 +657,7 @@ void Parser::parseExpression4(std::unique_ptr<Expression> &exp) {
 
 		// parse the RHS expression
 		parseExpression5(bin->rhs);
+		requireExpression(bin->rhs, peekToken());
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -551,6 +676,7 @@ void Parser::parseExpression5(std::unique_ptr<Expression> &exp) {
 	Token op = peekToken();
 
 	while (op.type == Token::BinaryAnd) {
+		requireExpression(exp, op);
 
 		op = readToken();
 
@@ -561,6 +687,7 @@ void Parser::parseExpression5(std::unique_ptr<Expression> &exp) {
 
 		// parse the RHS expression
 		parseExpression6(bin->rhs);
+		requireExpression(bin->rhs, peekToken());
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -581,6 +708,7 @@ void Parser::parseExpression6(std::unique_ptr<Expression> &exp) {
 	Token op = peekToken();
 
 	while (op.type == Token::In || op.type == Token::GreaterThan || op.type == Token::GreaterThanOrEqual || op.type == Token::LessThan || op.type == Token::LessThanOrEqual || op.type == Token::Equal || op.type == Token::NotEqual) {
+		requireExpression(exp, op);
 
 		op = readToken();
 
@@ -591,6 +719,7 @@ void Parser::parseExpression6(std::unique_ptr<Expression> &exp) {
 
 		// parse the RHS expression
 		parseExpression7(bin->rhs);
+		requireExpression(bin->rhs, peekToken());
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -609,6 +738,8 @@ void Parser::parseExpression7(std::unique_ptr<Expression> &exp) {
 	Token op = peekToken();
 
 	while (op.type == Token::Add || op.type == Token::Sub) {
+		requireExpression(exp, op);
+
 		op = readToken();
 
 		auto bin = std::make_unique<BinaryExpression>();
@@ -618,6 +749,7 @@ void Parser::parseExpression7(std::unique_ptr<Expression> &exp) {
 
 		// parse the RHS expression
 		parseExpression8(bin->rhs);
+		requireExpression(bin->rhs, peekToken());
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -635,6 +767,8 @@ void Parser::parseExpression8(std::unique_ptr<Expression> &exp) {
 
 	Token op = peekToken();
 	while (op.type == Token::Mul || op.type == Token::Div || op.type == Token::Mod) {
+		requireExpression(exp, op);
+
 		op = readToken();
 
 		auto bin = std::make_unique<BinaryExpression>();
@@ -644,6 +778,7 @@ void Parser::parseExpression8(std::unique_ptr<Expression> &exp) {
 
 		// parse the RHS expression
 		parseExpression9(bin->rhs);
+		requireExpression(bin->rhs, peekToken());
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -668,6 +803,10 @@ void Parser::parseExpression9(std::unique_ptr<Expression> &exp) {
 
 		// parse the operand expression
 		parseExpression9(unary->operand);
+		requireExpression(unary->operand, peekToken());
+		if ((op.type == Token::Increment || op.type == Token::Decrement) && !isAssignable(unary->operand.get())) {
+			throw InvalidLValue(op);
+		}
 
 		exp = std::move(unary);
 		op  = peekToken();
@@ -679,6 +818,9 @@ void Parser::parseExpression9(std::unique_ptr<Expression> &exp) {
 	op = peekToken();
 	while (op.type == Token::Increment || op.type == Token::Decrement) {
 		op = readToken();
+		if (!isAssignable(exp.get())) {
+			throw InvalidLValue(op);
+		}
 
 		auto unary = std::make_unique<UnaryExpression>();
 
@@ -704,6 +846,8 @@ void Parser::parseExpression10(std::unique_ptr<Expression> &exp) {
 	//               associative, but this operator is right-left associative
 	Token op = peekToken();
 	if (op.type == Token::Exponent) {
+		requireExpression(exp, op);
+
 		op = readToken();
 
 		auto bin = std::make_unique<BinaryExpression>();
@@ -713,6 +857,7 @@ void Parser::parseExpression10(std::unique_ptr<Expression> &exp) {
 
 		// parse the RHS expression
 		parseExpression10(bin->rhs);
+		requireExpression(bin->rhs, peekToken());
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -733,6 +878,7 @@ void Parser::parseExpression11(std::unique_ptr<Expression> &exp) {
 
 		// get sub-expression
 		parseExpression0(exp);
+		requireExpression(exp, peekToken());
 
 		consumeRequired<MissingClosingParen>(Token::RightParen);
 	} else {
@@ -851,7 +997,9 @@ std::vector<std::unique_ptr<Expression>> Parser::parseExpressionList() {
 		if (expr) {
 			expressions.push_back(std::move(expr));
 		} else {
-			if (peekToken().type == Token::Comma) {
+			if (!expressions.empty()) {
+				throw MissingExpression(peekToken());
+			} else if (peekToken().type == Token::Comma) {
 				throw UnexpectedComma(peekToken());
 			}
 		}

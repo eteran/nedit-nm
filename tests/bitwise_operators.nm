@@ -4,3 +4,5 @@ x &= y
 y |= x
 arr[0] &= x
 arr[1] |= y
+arr[2]++
+--arr[3]
