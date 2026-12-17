@@ -1,0 +1,6 @@
+x = a & b
+y = a | b
+x &= y
+y |= x
+arr[0] &= x
+arr[1] |= y
