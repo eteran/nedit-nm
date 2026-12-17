@@ -18,11 +18,7 @@ Parser::Parser(const std::string &filename)
  * @return
  */
 Token Parser::peekToken() const {
-	if (index_ < tokenizer_.size()) {
-		return tokenizer_[index_];
-	}
-
-	return Token();
+	return tokenizer_[index_];
 }
 
 /**
@@ -290,6 +286,9 @@ std::unique_ptr<BlockStatement> Parser::parseBlockStatement() {
 	auto block = std::make_unique<BlockStatement>();
 
 	while (peekToken().type != Token::RightBrace) {
+		if (peekToken().type == Token::Invalid) {
+			throw MissingClosingBrace(peekToken());
+		}
 		block->statements.push_back(parseStatement());
 	}
 
@@ -400,13 +399,13 @@ std::unique_ptr<Expression> Parser::parseExpression() {
  */
 void Parser::parseExpression0(std::unique_ptr<Expression> &exp) {
 
-	// =, +=, -=. *=, /=, %=
+	// Assignment operators are right-associative and have the lowest precedence.
 
 	parseExpression1(exp);
 
 	Token op = peekToken();
 
-	if (op.type == Token::Assign || op.type == Token::AddAssign || op.type == Token::SubAssign || op.type == Token::MulAssign || op.type == Token::DivAssign || op.type == Token::ModAssign) {
+	if (op.type == Token::Assign || op.type == Token::AddAssign || op.type == Token::SubAssign || op.type == Token::MulAssign || op.type == Token::DivAssign || op.type == Token::ModAssign || op.type == Token::BinaryAndAssign || op.type == Token::BinaryOrAssign) {
 
 		op = readToken();
 
@@ -448,8 +447,8 @@ void Parser::parseExpression1(std::unique_ptr<Expression> &exp) {
 		bin->lhs = std::move(exp);
 		bin->op  = Token::Concatenate;
 
-		// parse the RHS expression
-		parseExpression1(bin->rhs);
+		// Parse one tighter-precedence operand; the loop makes concatenation left-associative.
+		parseExpression2(bin->rhs);
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -477,7 +476,7 @@ void Parser::parseExpression2(std::unique_ptr<Expression> &exp) {
 		bin->op  = op.type;
 
 		// parse the RHS expression
-		parseExpression2(bin->rhs);
+		parseExpression3(bin->rhs);
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -505,7 +504,7 @@ void Parser::parseExpression3(std::unique_ptr<Expression> &exp) {
 		bin->op  = op.type;
 
 		// parse the RHS expression
-		parseExpression3(bin->rhs);
+		parseExpression4(bin->rhs);
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -533,7 +532,7 @@ void Parser::parseExpression4(std::unique_ptr<Expression> &exp) {
 		bin->op  = op.type;
 
 		// parse the RHS expression
-		parseExpression4(bin->rhs);
+		parseExpression5(bin->rhs);
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -561,7 +560,7 @@ void Parser::parseExpression5(std::unique_ptr<Expression> &exp) {
 		bin->op  = op.type;
 
 		// parse the RHS expression
-		parseExpression5(bin->rhs);
+		parseExpression6(bin->rhs);
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -591,7 +590,7 @@ void Parser::parseExpression6(std::unique_ptr<Expression> &exp) {
 		bin->op  = op.type;
 
 		// parse the RHS expression
-		parseExpression6(bin->rhs);
+		parseExpression7(bin->rhs);
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -618,7 +617,7 @@ void Parser::parseExpression7(std::unique_ptr<Expression> &exp) {
 		bin->op  = op.type;
 
 		// parse the RHS expression
-		parseExpression7(bin->rhs);
+		parseExpression8(bin->rhs);
 
 		exp = std::move(bin);
 		op  = peekToken();
@@ -644,7 +643,7 @@ void Parser::parseExpression8(std::unique_ptr<Expression> &exp) {
 		bin->op  = op.type;
 
 		// parse the RHS expression
-		parseExpression8(bin->rhs);
+		parseExpression9(bin->rhs);
 
 		exp = std::move(bin);
 		op  = peekToken();

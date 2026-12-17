@@ -19,12 +19,13 @@ public:
 		if (index < tokens_.size()) {
 			return tokens_[index];
 		} else {
-			return Token();
+			return Token(Token::Invalid, "", eof_index_);
 		}
 	}
 
 private:
 	std::vector<Token> tokens_;
+	size_t eof_index_ = 0;
 };
 
 #endif

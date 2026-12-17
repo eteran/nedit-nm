@@ -141,6 +141,7 @@ void generate_ir(const Expression *expression);
 void generate_ir(const Statement *statement);
 void generate_ir(const ExpressionStatement *statement);
 void generate_ir(const std::vector<std::unique_ptr<Statement>> &statements);
+void generate_compound_assignment(const BinaryExpression *expression);
 
 /**
  * @brief current_location
@@ -199,6 +200,60 @@ void generate_ir(const ExpressionStatement *statement) {
 	generate_ir(statement->expression);
 }
 
+void generate_compound_assignment(const BinaryExpression *expression) {
+	const char *operation;
+	const char *array_operation;
+
+	switch (expression->op) {
+	case Token::AddAssign:
+		operation       = "ADD";
+		array_operation = "ARRAY_ADD_ASSIGN";
+		break;
+	case Token::SubAssign:
+		operation       = "SUB";
+		array_operation = "ARRAY_SUB_ASSIGN";
+		break;
+	case Token::MulAssign:
+		operation       = "MUL";
+		array_operation = "ARRAY_MUL_ASSIGN";
+		break;
+	case Token::DivAssign:
+		operation       = "DIV";
+		array_operation = "ARRAY_DIV_ASSIGN";
+		break;
+	case Token::ModAssign:
+		operation       = "MOD";
+		array_operation = "ARRAY_MOD_ASSIGN";
+		break;
+	case Token::BinaryAndAssign:
+		operation       = "BIT_AND";
+		array_operation = "ARRAY_BIT_AND_ASSIGN";
+		break;
+	case Token::BinaryOrAssign:
+		operation       = "BIT_OR";
+		array_operation = "ARRAY_BIT_OR_ASSIGN";
+		break;
+	default:
+		abort();
+	}
+
+	if (auto array_index = dynamic_cast<const ArrayIndexExpression *>(expression->lhs.get())) {
+		emit_node<PushArraySymbolNode>("PUSH_ARRAY_SYM", to_string(array_index->array), "createAndRef");
+
+		for (const std::unique_ptr<Expression> &index_expr : array_index->index) {
+			generate_ir(index_expr);
+		}
+
+		generate_ir(expression->rhs);
+		emit_node<ArrayOpNode>(array_operation, array_index->index.size());
+	} else {
+		generate_ir(expression->lhs);
+		generate_ir(expression->rhs);
+		emit_node<Node>(operation);
+		emit_node<AssignNode>("ASSIGN", to_string(expression->lhs));
+	}
+}
+
 /**
  * @brief generate_ir
  * @param statement
@@ -226,10 +281,29 @@ void generate_ir(const Expression *statement) {
 				emit_node<AssignNode>("ASSIGN", to_string(binary_expression->lhs));
 			}
 			break;
+		case Token::AddAssign:
+		case Token::SubAssign:
+		case Token::MulAssign:
+		case Token::DivAssign:
+		case Token::ModAssign:
+		case Token::BinaryAndAssign:
+		case Token::BinaryOrAssign:
+			generate_compound_assignment(binary_expression);
+			break;
 		case Token::Add:
 			generate_ir(binary_expression->lhs);
 			generate_ir(binary_expression->rhs);
 			emit_node<Node>("ADD");
+			break;
+		case Token::BinaryAnd:
+			generate_ir(binary_expression->lhs);
+			generate_ir(binary_expression->rhs);
+			emit_node<Node>("BIT_AND");
+			break;
+		case Token::BinaryOr:
+			generate_ir(binary_expression->lhs);
+			generate_ir(binary_expression->rhs);
+			emit_node<Node>("BIT_OR");
 			break;
 		case Token::Sub:
 			generate_ir(binary_expression->lhs);

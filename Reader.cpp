@@ -91,10 +91,14 @@ auto Reader::match_any() -> std::optional<std::string> {
  */
 auto Reader::match(const std::regex &regex) -> std::optional<std::string> {
 
+	if (eof()) {
+		return {};
+	}
+
 	std::cmatch matches;
 
-	const char *first = &input_[index_];
-	const char *last  = &input_[input_.size()];
+	const char *first = input_.data() + index_;
+	const char *last  = input_.data() + input_.size();
 
 	if (std::regex_search(first, last, matches, regex, std::regex_constants::match_continuous)) {
 		std::string m = std::string(matches[0].first, matches[0].second);

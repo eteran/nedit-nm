@@ -10,9 +10,9 @@
 
 namespace {
 
-const std::regex integer_regex(R"((0|[1-9][0-9]*))");
+const std::regex integer_regex(R"([0-9]+)");
 const std::regex identifier_regex(R"([_a-zA-Z$][_a-zA-Z0-9]*)");
-const std::regex whitespace_regex(R"([ \f\r\t\b]+|#.+)");
+const std::regex whitespace_regex(R"([ \f\r\t\b]+|#[^\n]*)");
 
 /**
  * @brief isodigit
@@ -41,6 +41,7 @@ Tokenizer::Tokenizer(const std::string &filename) {
 	}
 
 	auto source = std::string(std::istreambuf_iterator<char>{file}, {});
+	eof_index_ = source.size();
 
 	Reader reader(source);
 
@@ -83,6 +84,10 @@ Tokenizer::Tokenizer(const std::string &filename) {
 			tokens_.emplace_back(Token::DivAssign, "/=", reader.index());
 		} else if (reader.match("%=")) {
 			tokens_.emplace_back(Token::ModAssign, "%=", reader.index());
+		} else if (reader.match("&=")) {
+			tokens_.emplace_back(Token::BinaryAndAssign, "&=", reader.index());
+		} else if (reader.match("|=")) {
+			tokens_.emplace_back(Token::BinaryOrAssign, "|=", reader.index());
 		} else if (reader.match("&&")) {
 			tokens_.emplace_back(Token::LogicalAnd, "&&", reader.index());
 		} else if (reader.match("||")) {
@@ -139,6 +144,14 @@ Tokenizer::Tokenizer(const std::string &filename) {
 					throw InvalidNumericConstant(reader.index());
 				}
 
+				if ((number->size() > 1 && number->front() == '0') ||
+					(*number == "0" &&
+					 (reader.peek() == 'x' || reader.peek() == 'X' ||
+					  reader.peek() == 'o' || reader.peek() == 'O' ||
+					  reader.peek() == 'b' || reader.peek() == 'B'))) {
+					throw InvalidNumericConstant(reader.index());
+				}
+
 				// make sure that this is a valid integer that won't overflow
 				// when converted to an integer
 				try {
@@ -187,10 +200,17 @@ Tokenizer::Tokenizer(const std::string &filename) {
 				// consume the leading quote
 				reader.read();
 
-				while ((ch = reader.read()) != '"') {
-					if (ch == '\\') {
+				while (true) {
+					if (reader.eof()) {
+						throw TokenizationError(reader.index());
+					}
 
-						Reader backslash = reader;
+					ch = reader.read();
+					if (ch == '"') {
+						break;
+					}
+
+					if (ch == '\\') {
 
 						ch = reader.read();
 						switch (ch) {
@@ -231,25 +251,22 @@ Tokenizer::Tokenizer(const std::string &filename) {
 							break;
 						case 'x':
 						case 'X':
-							try {
+							{
 								std::string hex;
 
-								while (isxdigit(reader.peek())) {
+								for (size_t digit = 0; digit < 2 && isxdigit(static_cast<unsigned char>(reader.peek())); ++digit) {
 									hex.push_back(reader.read());
 								}
 
-								ch = static_cast<char>(std::stoi(hex, nullptr, 16));
-
-								// NOTE(eteran): this is a quirk in the NEdit macro language
-								// which attempts to actively prevent literal NULs in strings
-								// by simply ignoring the leading backslash and reparsing
-								if (ch == 0) {
-									reader = backslash;
-									continue;
+								if (hex.empty()) {
+									throw InvalidEscapeSequence(reader.index());
 								}
 
-							} catch (...) {
-								throw InvalidEscapeSequence(reader.index());
+								const unsigned int value = static_cast<unsigned int>(std::stoul(hex, nullptr, 16));
+								if (value == 0) {
+									throw InvalidEscapeSequence(reader.index());
+								}
+								ch = static_cast<char>(value);
 							}
 							break;
 						case '0':
@@ -259,28 +276,20 @@ Tokenizer::Tokenizer(const std::string &filename) {
 						case '4':
 						case '5':
 						case '6':
-						case '7':
-							try {
-								std::string oct = {ch};
+						case '7': {
+							std::string oct = {ch};
 
-								while (isodigit(reader.peek())) {
-									oct.push_back(reader.read());
-								}
+							while (oct.size() < 3 && isodigit(reader.peek())) {
+								oct.push_back(reader.read());
+							}
 
-								ch = static_cast<char>(std::stoi(oct, nullptr, 8));
-
-								// NOTE(eteran): this is a quirk in the NEdit macro language
-								// which attempts to actively prevent literal NULs in strings
-								// by simply ignoring the leading backslash and reparsing
-								if (ch == 0) {
-									reader = backslash;
-									continue;
-								}
-
-							} catch (...) {
+							const unsigned int value = static_cast<unsigned int>(std::stoi(oct, nullptr, 8));
+							if (value == 0 || value > 0xff) {
 								throw InvalidEscapeSequence(reader.index());
 							}
+							ch = static_cast<char>(value);
 							break;
+						}
 						default:
 							throw InvalidEscapeSequence(reader.index());
 						}

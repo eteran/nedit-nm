@@ -31,6 +31,8 @@ public:
 		MulAssign,
 		DivAssign,
 		ModAssign,
+		BinaryAndAssign,
+		BinaryOrAssign,
 
 		Exponent,
 		LogicalAnd,
@@ -75,7 +77,7 @@ public:
 
 	Type type = Invalid;
 	std::string value;
-	size_t index;
+	size_t index = 0;
 };
 
 #endif
