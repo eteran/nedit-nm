@@ -3,6 +3,7 @@
 #define TOKEN_H_
 
 #include <string>
+#include <cstdint>
 
 class Token {
 public:
